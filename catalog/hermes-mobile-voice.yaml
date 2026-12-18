@@ -1,0 +1,27 @@
+# Draft catalog entry. Replace sha with the full 40-character commit that
+# maintainers review before opening a PR against NousResearch/hermes-agent.
+# Do not submit this file upstream until that pin is real.
+name: hermes-mobile-voice
+title: "Hermes Mobile voice transcripts"
+repo: https://github.com/sergo565456/hermes-mobile-voice
+sha: 0000000000000000000000000000000000000000
+version: "0.1.0"
+description: "When Hermes Mobile (app 1.0.0-1.0.6) delivers a voice note as an audio attachment plus the marker that automatic transcription failed, transcribe the file with the profile's existing Hermes speech-to-text and add the transcript to the current turn. Disclosure: reads audio only inside the active profile attachments directory (symlink at or inside that directory refused, size-capped at 25 MB) and calls transcribe_audio, which may use the network only if the profile's own STT provider is a cloud service. This plugin opens no sockets, stores no transcript, and sends no telemetry. Injected text is not saved in session history. Off when disabled, when the marker is absent, or when STT is disabled."
+maintainer: sergo565456
+tier: community
+category: voice
+docs_url: https://github.com/sergo565456/hermes-mobile-voice
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+onboarding: false
+known_issues:
+  - "Injected transcript is not written to session history. A later turn sees it only if the assistant restated it."
+  - "A speech-to-text call slower than the time budget (default 20s, under the 30s pre_llm_call limit) adds nothing for that turn."
+  - "Workspace attachment storage (attachments.storage: workspace) is outside the profile attachments directory and is not transcribed."
+  - "Fencing does not stop a model from following words spoken in the recording. Tool approvals are unchanged."
+capabilities:
+  provides_tools: []
+  provides_hooks: [pre_llm_call]
+  provides_middleware: []
+  requires_env: []
