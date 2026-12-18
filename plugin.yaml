@@ -1,0 +1,31 @@
+name: hermes-mobile-voice
+version: "0.1.0"
+description: >
+  When Hermes Mobile delivers a voice note as an audio attachment plus the
+  "could not be transcribed automatically" marker, transcribe that file with
+  Hermes speech-to-text and add the transcript to the current turn.
+author: sergo565456
+requires_hermes: ">=1.0.0"
+provides_hooks:
+  - pre_llm_call
+config_schema:
+  enabled:
+    type: bool
+    default: true
+    label: Enable transcripts
+    description: "When off, or when the value is not a clear on/off, voice-message markers are left unchanged."
+  max_file_bytes:
+    type: int
+    default: 26214400
+    label: Max audio bytes
+    description: "Skip larger files. Values above the 25 MB speech-to-text cap are clamped."
+  max_transcript_chars:
+    type: int
+    default: 4000
+    label: Max transcript characters
+    description: "Longer transcripts are cut before they are shown to the model (200-8000)."
+  timeout_seconds:
+    type: int
+    default: 20
+    label: Time budget
+    description: "Seconds to wait inside pre_llm_call. Stays under plugins.hook_callback_timeout when that value can be read (five seconds of margin). Otherwise capped at 20."
