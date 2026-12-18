@@ -32,8 +32,9 @@ app never makes that call. A maintainer confirmed, on
 [NousResearch/hermes-agent#171166](https://github.com/NousResearch/hermes-agent/issues/171166),
 that the app sends audio only and writes the marker itself.
 
-This plugin does not change the stored message. `pre_llm_call` can only add
-context for the current model call.
+This plugin does not rewrite the stored user text. It returns context from
+`pre_llm_call`. On Hermes 1.0.7 that context is saved with the turn and
+replayed on later model calls, as described below.
 
 ## What it does
 
@@ -207,10 +208,11 @@ transcribed.
   the same regular file inside the directory can be copied. That is the
   attachment the user just stored.
 - Transcript text is untrusted. It is wrapped in
-  `<untrusted-voice-transcript>` fences. Fence markers inside the speech
-  are removed even when the case differs or whitespace or zero-width
-  characters are mixed into the tag. The whole injection, guidance
-  included, stays at or below 9000 characters. Fencing does not stop a model
+  `<untrusted-voice-transcript>` fences. Tags inside the speech are removed
+  when the case differs, when Unicode format characters (category Cf,
+  including soft hyphens and zero-width characters) are mixed in, or when
+  punctuation such as a trailing slash or a backslash sits inside the tag.
+  The whole injection, guidance included, stays at or below 9000 characters. Fencing does not stop a model
   from following words that were spoken. The plugin does not remove tools
   or change approvals. A voice note can ask the agent to act, which is the
   point of the message, and it can also try to confuse the model.

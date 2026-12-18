@@ -21,6 +21,7 @@ import stat
 import tempfile
 import threading
 import time
+import unicodedata
 from collections import OrderedDict
 from concurrent.futures import Future, TimeoutError as FuturesTimeout
 from pathlib import Path
@@ -64,14 +65,9 @@ _MEDIA_RE = re.compile(r"(?m)^[ \t]*MEDIA:[ \t]*(.*\S)[ \t]*$")
 _FILE_RE = re.compile(r"(?m)^[ \t]*@file:[ \t]*(.*\S)[ \t]*$")
 _FENCE_OPEN = "<untrusted-voice-transcript>"
 _FENCE_CLOSE = "</untrusted-voice-transcript>"
-# Whitespace or zero-width characters anywhere in a fence tag, any case.
-_ZW_CLASS = r"[\s\u200b\u200c\u200d\ufeff\u2060\u180e]*"
-_FENCE_RE = re.compile(
-    "<" + _ZW_CLASS + "/?" + _ZW_CLASS
-    + _ZW_CLASS.join(re.escape(ch) for ch in "untrusted-voice-transcript")
-    + _ZW_CLASS + ">",
-    re.IGNORECASE,
-)
+_FENCE_NAME = "untrusted-voice-transcript"
+# A disguised tag longer than this is left as text. Real tags are short.
+_FENCE_SCAN_LIMIT = 256
 _ATTACHMENT_KEYS = ("attachments", "attached_files")
 
 _GUIDANCE = (
@@ -382,12 +378,25 @@ def _cached_transcript(
             _CACHE[key] = item
             _CACHE.move_to_end(key)
             worker = contextvars.copy_context()
-            threading.Thread(
+            thread = threading.Thread(
                 target=worker.run,
                 args=(_transcribe_worker, future, path, info, root_real, key),
                 name="hermes-mobile-voice",
                 daemon=True,
-            ).start()
+            )
+            try:
+                thread.start()
+            except Exception as exc:
+                # start() failed after the entry was inserted. Drop it so the
+                # slot does not stay unfinished and block later voice notes.
+                _CACHE.pop(key, None)
+                if not future.done():
+                    future.set_result(None)
+                logger.warning(
+                    "hermes-mobile-voice could not start transcription (%s)",
+                    type(exc).__name__,
+                )
+                return None
         else:
             future = item.future
             _CACHE.move_to_end(key)
@@ -671,12 +680,65 @@ def _render(transcripts: list[str], per_file: int) -> str:
 
 def _fence(text: str, max_chars: int) -> str:
     cleaned = text.replace("\x00", "").replace("\r\n", "\n").replace("\r", "\n")
-    cleaned = _FENCE_RE.sub("[untrusted-voice-transcript]", cleaned)
+    cleaned = _neutralize_fences(cleaned)
     note = ""
     if len(cleaned) > max_chars:
         cleaned = cleaned[:max_chars].rstrip()
         note = "\n[transcript truncated]"
     return f"{_FENCE_OPEN}\n{cleaned}{note}\n{_FENCE_CLOSE}"
+
+
+def _neutralize_fences(text: str) -> str:
+    """Replace fence tags, including ones broken up by format chars or punctuation."""
+    stripped = "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+    out: list[str] = []
+    index = 0
+    length = len(stripped)
+    while index < length:
+        if stripped[index] != "<":
+            out.append(stripped[index])
+            index += 1
+            continue
+        end = _fence_tag_end(stripped, index)
+        if end is None:
+            out.append(stripped[index])
+            index += 1
+            continue
+        out.append("[untrusted-voice-transcript]")
+        index = end
+    return "".join(out)
+
+
+def _fence_tag_end(text: str, start: int) -> Optional[int]:
+    """Index after a fence tag that begins at ``start``, or None."""
+    name_at = 0
+    name = _FENCE_NAME
+    saw_name = False
+    limit = min(len(text), start + _FENCE_SCAN_LIMIT)
+    index = start + 1
+    while index < limit:
+        ch = text[index]
+        if ch == ">":
+            return index + 1 if saw_name else None
+        # Match a name character before treating punctuation as noise, so the
+        # hyphens inside untrusted-voice-transcript are part of the name.
+        if name_at < len(name) and ch.lower() == name[name_at]:
+            name_at += 1
+            saw_name = name_at == len(name)
+            index += 1
+            continue
+        if _fence_noise(ch):
+            index += 1
+            continue
+        return None
+    return None
+
+
+def _fence_noise(ch: str) -> bool:
+    """Whitespace or punctuation that can be sprinkled inside a fence tag."""
+    if ch.isspace():
+        return True
+    return unicodedata.category(ch).startswith("P")
 
 
 def _load_settings(ctx: Any) -> Settings:

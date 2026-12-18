@@ -20,6 +20,8 @@ known_issues:
   - "A speech-to-text call slower than the time budget (default 20s, under the 30s pre_llm_call limit) adds nothing for that turn."
   - "Workspace attachment storage (attachments.storage: workspace) is outside the profile attachments directory and is not transcribed."
   - "Fencing does not stop a model from following words spoken in the recording. Tool approvals are unchanged."
+  - "While 4 transcriptions are still running, further voice notes are skipped until a slot frees."
+  - "Hermes 1.0.7 does not pass this turn's attachment list into pre_llm_call, so a typed message that includes the failure marker can name another voice-message-<uuid> file already in the same attachments folder."
 capabilities:
   provides_tools: []
   provides_hooks: [pre_llm_call]
