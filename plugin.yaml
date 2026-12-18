@@ -13,7 +13,7 @@ config_schema:
     type: bool
     default: true
     label: Enable transcripts
-    description: "When off, voice-message markers are left unchanged."
+    description: "When off, or when the value is not a clear on/off, voice-message markers are left unchanged."
   max_file_bytes:
     type: int
     default: 26214400
@@ -28,4 +28,4 @@ config_schema:
     type: int
     default: 20
     label: Time budget
-    description: "Seconds to wait for speech-to-text inside pre_llm_call. Clamped to 1-25 so the 30s hook timeout can still finish the turn."
+    description: "Seconds to wait inside pre_llm_call. Stays under plugins.hook_callback_timeout when that value can be read (five seconds of margin). Otherwise capped at 20."

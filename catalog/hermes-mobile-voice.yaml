@@ -6,7 +6,7 @@ title: "Hermes Mobile voice transcripts"
 repo: https://github.com/sergo565456/hermes-mobile-voice
 sha: 0000000000000000000000000000000000000000
 version: "0.1.0"
-description: "When Hermes Mobile (app 1.0.0-1.0.6) delivers a voice note as an audio attachment plus the marker that automatic transcription failed, transcribe the file with the profile's existing Hermes speech-to-text and add the transcript to the current turn. Disclosure: reads audio only inside the active profile attachments directory (symlink at or inside that directory refused, size-capped at 25 MB) and calls transcribe_audio, which may use the network only if the profile's own STT provider is a cloud service. This plugin opens no sockets, stores no transcript, and sends no telemetry. Injected text is not saved in session history. Off when disabled, when the marker is absent, or when STT is disabled."
+description: "When Hermes Mobile (app 1.0.0-1.0.6) delivers a voice note as an audio attachment plus the marker that automatic transcription failed, transcribe that voice-message-<uuid> file with the profile's existing Hermes speech-to-text and add the transcript to the current turn. Disclosure: reads audio only inside the active profile attachments directory, and only after an O_NOFOLLOW openat copy whose inode matches the check (symlinks and hard links refused, size-capped at 25 MB). transcribe_audio may use the network only if the profile's own STT provider is a cloud service. This plugin opens no sockets and sends no telemetry. Hermes 1.0.7 persists the injection in the session (api_content on a text turn, a stored text part on a multimodal turn) and replays it on later model calls. Off when disabled, when the marker is absent, or when STT is disabled."
 maintainer: sergo565456
 tier: community
 category: voice
@@ -16,7 +16,7 @@ readme: true
 platforms: []
 onboarding: false
 known_issues:
-  - "Injected transcript is not written to session history. A later turn sees it only if the assistant restated it."
+  - "Hermes 1.0.7 stores this injection with the turn and replays it to later model calls (api_content, or a text part on a multimodal message). The visible text row can still show the original failure marker."
   - "A speech-to-text call slower than the time budget (default 20s, under the 30s pre_llm_call limit) adds nothing for that turn."
   - "Workspace attachment storage (attachments.storage: workspace) is outside the profile attachments directory and is not transcribed."
   - "Fencing does not stop a model from following words spoken in the recording. Tool approvals are unchanged."

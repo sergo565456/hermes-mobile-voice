@@ -43,19 +43,29 @@ On every `pre_llm_call`:
    turned off, it adds nothing.
 2. It collects every `MEDIA:` path and any `@file:` path on that turn.
 3. It resolves absolute `MEDIA:` paths as given, and relative `@file:` paths
-   against the active Hermes home (`hermes_constants.get_hermes_home()`, or
-   `HERMES_HOME` if that helper fails).
-4. It transcribes a file only when, after `realpath`, it is a regular audio
-   file inside `<profile home>/attachments`. `.m4a` is sent as-is. Hermes
-   speech-to-text accepts it without an ffmpeg conversion.
-5. It returns `{"context": "..."}`. Hermes appends that text to the current
-   turn's user message for the model. The text is fenced so words inside the
+   against the active profile home from `hermes_constants.get_hermes_home()`.
+   If that lookup fails, it uses only the context-local profile override.
+   It does not fall back to `HERMES_HOME`, which can name a different profile
+   than the turn.
+4. It accepts a file only when the basename is `voice-message-<uuid>.<ext>`
+   (the name Hermes Mobile writes), the suffix is one Hermes speech-to-text
+   already accepts, and the real path is a regular file inside
+   `<profile home>/attachments` with a link count of 1. `.m4a` needs no
+   ffmpeg conversion. If the hook payload lists this turn's attachments,
+   the file must be on that list. `sender_id` does not identify the file,
+   so it is not used as a gate.
+5. It re-opens that file with `openat` and `O_NOFOLLOW`, checks the inode
+   still matches, and copies the bytes to a private temp file. Speech-to-text
+   reads the copy. The copy is deleted when the call finishes, including
+   when the call errors or the hook stops waiting.
+6. It returns `{"context": "..."}`. The text is fenced so words inside the
    recording are data, not new rules.
 
-The injected context asks the model to answer the transcript as what the
-user said, and to include a short restatement when that would help the user
-find the turn later. It also says to skip the restatement when it would
-make the reply awkward.
+The note tells the model to answer the transcript as what the user said.
+On Hermes 1.0.7 the injection is stored with the turn and replayed on later
+model calls, so the note does not claim the transcript is missing from
+history. A short restatement is only for a person reading the chat, and the
+note says to skip it when that would make the reply awkward.
 
 ## Install
 
@@ -100,7 +110,7 @@ it wins.
 | `enabled` | `HERMES_MOBILE_VOICE_ENABLED` | `true` |
 | `max_file_bytes` | `HERMES_MOBILE_VOICE_MAX_BYTES` | `26214400` (25 MB) |
 | `max_transcript_chars` | `HERMES_MOBILE_VOICE_MAX_TRANSCRIPT_CHARS` | `4000` (clamped to 200–8000) |
-| `timeout_seconds` | `HERMES_MOBILE_VOICE_TIMEOUT_SECONDS` | `20` (clamped to 1–25) |
+| `timeout_seconds` | `HERMES_MOBILE_VOICE_TIMEOUT_SECONDS` | `20`, and never above the hook limit minus 5 seconds |
 
 `hermes plugins config hermes-mobile-voice` edits the same keys. Example:
 
@@ -119,33 +129,57 @@ plugins:
 `MAX_FILE_SIZE` in Hermes `speech/transcription/settings.py` (the same cap
 OpenAI and Groq document for a single upload). A larger setting is clamped.
 
-`timeout_seconds` stays under the default `pre_llm_call` limit of 30 seconds
-(`plugins.hook_callback_timeout`). A slow local model can still miss that
-budget. The hook then adds nothing for that turn. It does not raise.
+`enabled` accepts booleans and `true`/`false`/`yes`/`no`/`on`/`off`/`1`/`0`.
+Any other value turns transcription off and logs a warning. An empty value
+is treated as unset.
 
-Successful transcripts, failed attempts, and an in-flight attempt are
-remembered in memory for the process, keyed by the resolved path, mtime, and
-size. A later turn that sees the same unchanged file does not call
-speech-to-text again. Restart Hermes, or replace the file, to force a new
-attempt. The cache is not written to disk.
+`timeout_seconds` is capped by `plugins.hook_callback_timeout` when that
+setting can be read: the plugin waits at most five seconds less than the
+hook limit, and at least one second. Hermes defaults that hook limit to 30
+seconds, and an install can set it lower. When the plugin cannot read it,
+the budget stays at most 20 seconds instead of assuming the default is 30.
+A slow local model can still miss the budget. The hook then adds nothing
+for that turn. It does not raise.
 
-## Limitation: the transcript is not stored
+Successful transcripts are remembered in memory for the process, keyed by
+the resolved path, mtime, and size. A later turn that sees the same
+unchanged file does not call speech-to-text again. Failed attempts are
+remembered for 30 seconds, then tried again. At most 4 transcriptions run
+at once, and the memory cache holds at most 32 entries. A job that is still
+running counts toward both caps; a new file is skipped until a slot is free.
+Restart Hermes, or replace the file, to drop a successful cache entry. The
+cache is not written to disk.
 
-`pre_llm_call` context is appended for the current API call only. Hermes
-does not write it into the session transcript. The next turn does not see
-it, and neither do compaction, session search, or a later resume, unless
-the assistant's own reply repeated the request.
+The whole injected string, guidance included, stays at or below 9000
+characters. Hermes spills hook context to `hook_outputs` at 10000 characters
+by default. Per-file text is shortened so several voice notes still fit.
 
-The hook cannot rewrite the stored user message, so this plugin cannot put
-the transcript into history by itself. The injected note asks the model to
-consider a brief restatement and to skip it when a recap would hurt the
-reply. That is a hint, not a guarantee. If the reply does not restate the
-request, a later turn has no copy of what was said.
+## What Hermes does with the injection
+
+Checked against Hermes v1.0.7 `agent/turn_context.py`.
+
+For a normal text user message, `pre_llm_call` context is not written over
+the visible message text. `_stamp_api_content_sidecar` stores
+`content + injection` in the session `api_content` column.
+`substitute_api_content` puts that sidecar back into `content` when a later
+model call is built, so the transcript is replayed.
+
+For a multimodal (list) user message, `append_notes_to_multimodal_content`
+appends the injection as a text part on the live message, and
+`_append_multimodal_context` writes that part into the stored row. Later
+turns replay the part with the message.
+
+The model guidance matches that. It does not tell the model the transcript
+is absent from history. A person looking at the original text row can still
+see the failure marker; `api_content` is the model replay, not a promise
+about every UI surface. A short restatement in the reply is optional for
+that reader.
 
 A transcription that exceeds the time budget is not injected on that turn.
-If the worker finishes afterwards, the result stays in the in-memory cache
-for a later call on the same file. Nothing in this plugin schedules that
-later call.
+If the worker finishes afterwards, a successful result stays in the
+in-memory cache for a later call on the same file. Nothing in this plugin
+schedules that later call. The private copy is deleted when the worker
+finishes, including after the hook has already stopped waiting.
 
 Profiles that store attachments in the workspace
 (`attachments.storage: workspace`, under `<workspace>/.hermes/attachments`)
@@ -154,20 +188,29 @@ transcribed.
 
 ## Security
 
-- The plugin reads audio only after the path resolves inside the active
-  profile's `attachments/` directory. It refuses a symlink at or inside that
-  directory, a path that climbs out of it, a missing file, a non-audio
-  suffix, and a file over the size cap. A symlink above the profile (a home
-  directory moved to another disk) is allowed, because the jail is the
-  realpath of `attachments/`, and that directory itself must not be a
-  symlink.
-- The check and the read are not one atomic step. A file replaced with a
-  symlink after the check is rejected by `O_NOFOLLOW` when the platform
-  provides it. A replacement that is still a regular file inside the
-  directory can be read. That is the attachment the user just stored.
+- The plugin reads audio only from a `voice-message-<uuid>` file whose real
+  path is inside the active profile's `attachments/` directory. It refuses a
+  symlink at or inside that directory, a hard link (`st_nlink` greater than
+  1), a path that climbs out, a missing file, a non-audio suffix, and a file
+  over the size cap. A symlink above the profile (a home directory moved to
+  another disk) is allowed, because the jail is the realpath of
+  `attachments/`, and that directory itself must not be a symlink.
+- Opening the path with `O_NOFOLLOW` and then closing it does not stop a
+  later open from following a symlink. The worker opens the file again with
+  `openat` and `O_NOFOLLOW`, compares device, inode, size, and mtime with
+  the earlier `lstat`, and copies the bytes to a private temp file.
+  Speech-to-text receives that copy, never the attachment path. If the
+  inode no longer matches, or the open fails because the name is now a
+  symlink, nothing is transcribed. The copy is removed after the call,
+  including on error and after the hook has stopped waiting. Platforms
+  without `O_NOFOLLOW` and `openat` add nothing. A replacement that is still
+  the same regular file inside the directory can be copied. That is the
+  attachment the user just stored.
 - Transcript text is untrusted. It is wrapped in
-  `<untrusted-voice-transcript>` fences, fence markers inside the speech
-  are neutralized, and the length is capped. Fencing does not stop a model
+  `<untrusted-voice-transcript>` fences. Fence markers inside the speech
+  are removed even when the case differs or whitespace or zero-width
+  characters are mixed into the tag. The whole injection, guidance
+  included, stays at or below 9000 characters. Fencing does not stop a model
   from following words that were spoken. The plugin does not remove tools
   or change approvals. A voice note can ask the agent to act, which is the
   point of the message, and it can also try to confuse the model.
